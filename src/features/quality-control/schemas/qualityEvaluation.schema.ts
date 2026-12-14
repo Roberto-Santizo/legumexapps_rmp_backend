@@ -35,3 +35,5 @@ export const editQualitySchema = z.object({
     }
 })
 export type EditQualityInput = z.infer<typeof editQualitySchema>
+
+export const approveConsignmentSchema = z.object({ expectedVersion: z.number().int().nonnegative() }).strict()

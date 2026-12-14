@@ -25,4 +25,11 @@ async function update(req: Request, res: Response, next: NextFunction) {
     } catch (error) { next(error) }
 }
 
-export const qualityEvaluationController = { show, store, showEdit, update }
+async function approveConsignment(req: Request, res: Response, next: NextFunction) {
+    try {
+        const data = await qualityEvaluationService.approveConsignment(Number(req.params.id), req.body.expectedVersion, req.user!.sub)
+        res.json({ message: "Boleta pasada a consignación por aprobación de gerencia", data })
+    } catch (error) { next(error) }
+}
+
+export const qualityEvaluationController = { show, store, showEdit, update, approveConsignment }

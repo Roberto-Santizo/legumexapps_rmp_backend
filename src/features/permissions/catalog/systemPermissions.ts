@@ -11,7 +11,7 @@ const catalog = {
     baskets: ["view", "create", "edit", "delete"],
     cdps: ["view", "create", "edit", "delete"],
     rawMaterialReceptions: ["view", "manageCarrier", "create", "createInPlant", "receive", "editField", "editReception", "assignGrn", "overrideEdit", "viewHistory", "downloadDocuments"],
-    qualityEvaluations: ["view", "create", "edit"],
+    qualityEvaluations: ["view", "create", "edit", "approveConsignment"],
 } as const
 
 type Catalog = typeof catalog

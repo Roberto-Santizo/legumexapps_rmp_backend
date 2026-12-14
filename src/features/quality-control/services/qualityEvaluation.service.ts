@@ -16,7 +16,8 @@ import type { QualityEvaluationInput } from "../schemas/qualityEvaluation.schema
 import type { EditQualityInput } from "../schemas/qualityEvaluation.schema"
 import { assertEditAllowed } from "../../raw-material-receptions/services/editPolicy"
 import { recordEdit, snapshotReceipt } from "../../raw-material-receptions/services/editAudit.service"
-import { calculatePestEvaluation, getPestRule, qualityConsignmentReasons } from "../utils/pestEvaluation"
+import { calculatePestEvaluation, getPestRule, qualityOutcome, CONSIGNMENT_APPROVAL_NOTE } from "../utils/pestEvaluation"
+import ReceptionEdit from "../../raw-material-receptions/models/ReceptionEdit.model"
 import type { PestRule } from "../utils/pestEvaluation"
 
 function inspectPests(rule: PestRule | null, input: Pick<QualityEvaluationInput, "pestInspection">, totalBaskets: number) {
@@ -88,7 +89,7 @@ async function evaluate(id: number, input: QualityEvaluationInput, userId: numbe
         if (!evaluator) throw new ErrorNoAutorizado("No se pudo identificar al evaluador")
         const acceptedPercentage = requireAcceptedPercentage(product.acceptedPercentage)
         const calculations = calculateQuality(plant.netWeight, defects.map(defect => ({ input: inputs.get(defect.id)!, tolerancePercentage: defect.tolerancePercentage })))
-        const qualityReasons = qualityConsignmentReasons(calculations.percentage, acceptedPercentage, pestEvaluation)
+        const outcome = qualityOutcome(calculations.percentage, acceptedPercentage, pestEvaluation)
         const doc = await QualityControlDoc.create({
             rmReceptionId: id, producerId: field.producerId,
             netWeight: plant.netWeight, totalBaskets: plant.totalBaskets,
@@ -115,8 +116,8 @@ async function evaluate(id: number, input: QualityEvaluationInput, userId: numbe
                 netWeight, validPounds: roundQuality(netWeight * calculations.percentage / 100),
             }, { transaction })
         }
-        await boleta.update({ consignment: qualityReasons.length > 0, qualityReasons, status: "pendiente_asignacion_grn", editVersion: boleta.editVersion + 1 }, { transaction })
-        return { id: doc.id, ...calculations }
+        await boleta.update({ consignment: outcome.consignment, qualityReasons: outcome.reasons, status: outcome.status, editVersion: boleta.editVersion + 1 }, { transaction })
+        return { id: doc.id, ...calculations, status: outcome.status }
     }))
 }
 
@@ -156,7 +157,8 @@ async function edit(id: number, input: EditQualityInput, userId: number, permiss
         const pestEvaluation = inspectPests(doc.pestEvaluation?.rule ?? null, input, plant.totalBaskets)
         const before = await snapshotReceipt(id, transaction)
         const calculations = calculateQuality(plant.netWeight, defects.map(defect => ({ input: inputs.get(defect.id)!, tolerancePercentage: defect.tolerancePercentage })))
-        const qualityReasons = qualityConsignmentReasons(calculations.percentage, acceptedPercentage, pestEvaluation)
+        // Keep a prior management approval; without a GRN the status follows the corrected result.
+        const outcome = qualityOutcome(calculations.percentage, acceptedPercentage, pestEvaluation, receipt.qualityReasons.includes(CONSIGNMENT_APPROVAL_NOTE))
         await doc.update({ harvestDocNumber: input.harvestDocNumber, sampleUnits: String(input.sampleUnits), ph: input.ph, brix: input.brix,
             observations: input.observations, netWeight: plant.netWeight, totalBaskets: plant.totalBaskets, producerId: field.producerId,
             percentage: calculations.percentage, validPounds: calculations.validPounds, pestEvaluation }, { transaction })
@@ -167,10 +169,32 @@ async function edit(id: number, input: EditQualityInput, userId: number, permiss
             await field.update({ qualityDefinedInPlant: true, qualityPercentage: calculations.percentage,
                 validPounds: roundQuality(field.netWeight * calculations.percentage / 100) }, { transaction })
         }
-        await receipt.update({ consignment: qualityReasons.length > 0, qualityReasons }, { transaction })
+        // A closed receipt cannot go back to rejection, so a low result there stays as consignment.
+        await receipt.update(receipt.grn === null
+            ? { consignment: outcome.consignment, qualityReasons: outcome.reasons, status: outcome.status }
+            : { consignment: outcome.reasons.length > 0, qualityReasons: outcome.reasons }, { transaction })
         await recordEdit(receipt, "quality", userId, input.reason, override, before, transaction)
-        return { id: doc.id, ...calculations }
+        return { id: doc.id, ...calculations, status: receipt.status }
     })
 }
 
-export const qualityEvaluationService = { getContext, evaluate, getEditContext, edit }
+// Management may accept a rejected receipt as consignment; the note stays on the receipt.
+async function approveConsignment(id: number, expectedVersion: number, userId: number) {
+    return sequelize.transaction(async transaction => {
+        const receipt = await RmReception.findByPk(id, { transaction, lock: transaction.LOCK.UPDATE })
+        if (!receipt) throw new ErrorNoEncontrado("Boleta", id)
+        if (receipt.editVersion !== expectedVersion) throw new ErrorApp(409, "La boleta cambió. Recarga antes de continuar.")
+        if (receipt.status !== "rechazado" || receipt.grn !== null) throw new ErrorApp(409, "Solo una boleta rechazada puede pasar a consignación.")
+        const actor = await User.findOne({ where: { id: userId, activo: true }, attributes: ["id", "name"], transaction })
+        if (!actor) throw new ErrorNoAutorizado()
+        const before = await snapshotReceipt(id, transaction)
+        await receipt.update({ status: "pendiente_asignacion_grn", consignment: true,
+            qualityReasons: [...receipt.qualityReasons, CONSIGNMENT_APPROVAL_NOTE], editVersion: receipt.editVersion + 1 }, { transaction })
+        // Recorded in the receipt history without consuming a quality correction.
+        await ReceptionEdit.create({ rmReceptionId: id, userId, actorName: actor.name, stage: "quality", reason: CONSIGNMENT_APPROVAL_NOTE,
+            override: false, before, after: await snapshotReceipt(id, transaction) }, { transaction })
+        return { id, status: receipt.status }
+    })
+}
+
+export const qualityEvaluationService = { getContext, evaluate, getEditContext, edit, approveConsignment }

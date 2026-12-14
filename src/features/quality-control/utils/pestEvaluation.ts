@@ -47,9 +47,21 @@ export function calculatePestEvaluation(rule: PestRule, inspection: PestInspecti
         result: reasons.length ? "out_of_tolerance" : inspection.wormCount > 0 || inspection.aphidHeadsCount > 0 ? "correction_required" : "accepted", reasons }
 }
 
+export const CONSIGNMENT_APPROVAL_NOTE = "Pasado a consignación por aprobación de gerencia."
+
 export function qualityConsignmentReasons(percentage: number, minimum: number, pests: PestEvaluation | null): string[] {
     return [
-        ...(percentage < minimum ? [`Consignado por porcentaje de calidad inferior al mínimo: ${percentage} % (mínimo ${minimum} %).`] : []),
+        ...(percentage < minimum ? [`Rechazado por porcentaje de calidad inferior al mínimo: ${percentage} % (mínimo ${minimum} %).`] : []),
         ...(pests?.reasons ?? []),
     ]
+}
+
+// A low percentage rejects the receipt unless management already approved its
+// consignment; pest findings alone keep consigning directly.
+export function qualityOutcome(percentage: number, minimum: number, pests: PestEvaluation | null, approvedByManagement = false) {
+    const belowMinimum = percentage < minimum
+    const rejected = belowMinimum && !approvedByManagement
+    const reasons = [...qualityConsignmentReasons(percentage, minimum, pests), ...(belowMinimum && approvedByManagement ? [CONSIGNMENT_APPROVAL_NOTE] : [])]
+    return { rejected, consignment: !rejected && reasons.length > 0, reasons,
+        status: rejected ? "rechazado" as const : "pendiente_asignacion_grn" as const }
 }

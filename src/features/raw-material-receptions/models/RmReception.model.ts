@@ -11,7 +11,9 @@ export const ESTADOS_BOLETA = [
     "pendiente_recepcion",
     "pendiente_evaluacion_calidad",
     "pendiente_asignacion_grn",
-    "cerrado"
+    "cerrado",
+    // Below the accepted percentage; management may move it to consignment.
+    "rechazado"
 ] as const
 
 @Table({

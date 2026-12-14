@@ -22,7 +22,9 @@ export function assertEditAllowed(receipt: EditableReceipt, stage: EditStage, pe
     if (!override && !permissions.includes(rule.permission)) throw new ErrorProhibido()
     if (receipt.editVersion !== expectedVersion) throw new ErrorApp(409, "La boleta cambió. Recarga y revisa los datos antes de guardar.")
     const expectedStatus = stage === "reception" && !receipt.requiresQualityEvaluation ? "pendiente_asignacion_grn" : rule.status
-    if (!override && (receipt.status !== expectedStatus || receipt.grn !== null)) {
+    // A rejected evaluation can still be corrected (e.g. a typing mistake).
+    const statusAllowed = receipt.status === expectedStatus || (stage === "quality" && receipt.status === "rechazado")
+    if (!override && (!statusAllowed || receipt.grn !== null)) {
         throw new ErrorApp(409, "La siguiente etapa ya fue registrada. Tu equipo ya no puede editar este apartado.")
     }
     if (!override && receipt[rule.counter] >= EDIT_LIMIT) throw new ErrorApp(409, "Este apartado ya utilizó sus dos modificaciones permitidas.")
